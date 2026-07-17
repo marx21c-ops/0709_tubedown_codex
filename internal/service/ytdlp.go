@@ -262,19 +262,25 @@ func (y *YTDLP) downloadMerged(ctx context.Context, rawURL, selector string, dst
 }
 
 func downloadSelector(formatID string) (string, bool) {
+	// Prefer codecs supported natively by macOS QuickTime. YouTube frequently
+	// serves VP9/Opus as the generic "best" streams, even inside an MP4 file.
+	compatible := func(height int) string {
+		limit := fmt.Sprintf("[height<=%d]", height)
+		return "bestvideo[vcodec^=avc1]" + limit + "+bestaudio[ext=m4a]/best[ext=mp4][vcodec^=avc1]" + limit
+	}
 	switch formatID {
 	case "quality-2160":
-		return "bestvideo[height<=2160]+bestaudio/best[height<=2160]", true
+		return compatible(2160), true
 	case "quality-1440":
-		return "bestvideo[height<=1440]+bestaudio/best[height<=1440]", true
+		return compatible(1440), true
 	case "quality-1080":
-		return "bestvideo[height<=1080]+bestaudio/best[height<=1080]", true
+		return compatible(1080), true
 	case "quality-720":
-		return "bestvideo[height<=720]+bestaudio/best[height<=720]", true
+		return compatible(720), true
 	case "quality-480":
-		return "bestvideo[height<=480]+bestaudio/best[height<=480]", true
+		return compatible(480), true
 	case "quality-360":
-		return "bestvideo[height<=360]+bestaudio/best[height<=360]", true
+		return compatible(360), true
 	default:
 		return formatID, false
 	}

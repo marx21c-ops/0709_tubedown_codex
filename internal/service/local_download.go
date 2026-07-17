@@ -19,9 +19,15 @@ import (
 
 var progressPercentPattern = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)%`)
 
+type DownloadProgress struct {
+	Percent float64
+	Speed   string
+	ETA     string
+}
+
 // DownloadLocal writes directly to a trusted local output template. It never
 // invokes a shell and only accepts quality presets defined by this service.
-func (y *YTDLP) DownloadLocal(ctx context.Context, rawURL, formatID, outputTemplate string, progress func(float64)) (string, error) {
+func (y *YTDLP) DownloadLocal(ctx context.Context, rawURL, formatID, outputTemplate string, progress func(DownloadProgress)) (string, error) {
 	if err := validateURL(rawURL); err != nil {
 		return "", err
 	}
@@ -34,11 +40,13 @@ func (y *YTDLP) DownloadLocal(ctx context.Context, rawURL, formatID, outputTempl
 	args = append(args,
 		"--no-playlist",
 		"--newline",
+		"--progress",
 		"--no-part",
+		"--concurrent-fragments", "4",
 		"--merge-output-format", "mp4",
 		"--windows-filenames",
 		"--trim-filenames", "180",
-		"--progress-template", "download:%(progress._percent_str)s",
+		"--progress-template", "download:progress:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
 		"--print", "after_move:filepath:%(filepath)s",
 		"-f", selector,
 		"-o", outputTemplate,
@@ -105,12 +113,12 @@ func (y *YTDLP) DownloadLocal(ctx context.Context, rawURL, formatID, outputTempl
 		return "", classifyExtractionError(message)
 	}
 	if progress != nil {
-		progress(100)
+		progress(DownloadProgress{Percent: 100})
 	}
 	return outputPath, nil
 }
 
-func reportProgress(line string, progress func(float64)) {
+func reportProgress(line string, progress func(DownloadProgress)) {
 	if progress == nil {
 		return
 	}
@@ -119,7 +127,18 @@ func reportProgress(line string, progress func(float64)) {
 		return
 	}
 	value, err := strconv.ParseFloat(match[1], 64)
-	if err == nil {
-		progress(value)
+	if err != nil {
+		return
 	}
+	update := DownloadProgress{Percent: value}
+	if strings.HasPrefix(line, "progress:") {
+		parts := strings.SplitN(strings.TrimPrefix(line, "progress:"), "|", 3)
+		if len(parts) > 1 && parts[1] != "N/A" {
+			update.Speed = strings.TrimSpace(parts[1])
+		}
+		if len(parts) > 2 && parts[2] != "N/A" {
+			update.ETA = strings.TrimSpace(parts[2])
+		}
+	}
+	progress(update)
 }

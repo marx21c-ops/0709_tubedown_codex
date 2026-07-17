@@ -8,8 +8,8 @@ func TestDownloadSelector(t *testing.T) {
 		want     string
 		merged   bool
 	}{
-		{"quality-1080", "bestvideo[height<=1080]+bestaudio/best[height<=1080]", true},
-		{"quality-720", "bestvideo[height<=720]+bestaudio/best[height<=720]", true},
+		{"quality-1080", "bestvideo[vcodec^=avc1][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][vcodec^=avc1][height<=1080]", true},
+		{"quality-720", "bestvideo[vcodec^=avc1][height<=720]+bestaudio[ext=m4a]/best[ext=mp4][vcodec^=avc1][height<=720]", true},
 		{"18", "18", false},
 	}
 
@@ -45,9 +45,17 @@ func TestMetadataResponseOffersMergedQualities(t *testing.T) {
 }
 
 func TestReportProgress(t *testing.T) {
-	var got float64
-	reportProgress("[download]  42.7% of 10.00MiB", func(value float64) { got = value })
-	if got != 42.7 {
-		t.Fatalf("progress = %v, want 42.7", got)
+	var got DownloadProgress
+	reportProgress("progress: 42.7%|8.30MiB/s|00:37", func(value DownloadProgress) { got = value })
+	if got.Percent != 42.7 || got.Speed != "8.30MiB/s" || got.ETA != "00:37" {
+		t.Fatalf("progress = %+v", got)
+	}
+}
+
+func TestReportProgressAllowsUnavailableDetails(t *testing.T) {
+	var got DownloadProgress
+	reportProgress("progress: 1.0%|N/A|N/A", func(value DownloadProgress) { got = value })
+	if got.Percent != 1 || got.Speed != "" || got.ETA != "" {
+		t.Fatalf("progress = %+v", got)
 	}
 }
