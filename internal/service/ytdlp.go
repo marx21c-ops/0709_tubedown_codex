@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"downloader-2607/internal/model"
@@ -73,6 +74,8 @@ type YTDLP struct {
 	proxy           string
 	cookiesFile     string
 	cookiesBrowser  string
+	cookieMu        sync.Mutex
+	cookiesDropped  bool
 	jsRuntime       string
 	impersonate     string
 	downloadSlots   chan struct{}
@@ -114,6 +117,25 @@ func NewYTDLP(config Config) *YTDLP {
 	}
 }
 
+// workDir is the working directory every yt-dlp process runs in.
+//
+// It must never be inherited from the parent: a .app launched by Finder starts
+// in "/", which is the read-only system volume on macOS. Combined with
+// --windows-filenames that is fatal — yt-dlp's get_output_path("temp")
+// sanitises "" to ".", so its format-probe file (_check_formats) is created
+// relative to the working directory and the run dies with
+// "[Errno 30] Read-only file system: '/tmpXXXXXXXX.tmp'".
+func workDir() string {
+	dir := os.TempDir()
+	if dir == "" {
+		return ""
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return ""
+	}
+	return dir
+}
+
 func (y *YTDLP) Metadata(ctx context.Context, rawURL string) (model.MetadataResponse, error) {
 	if err := validateURL(rawURL); err != nil {
 		return model.MetadataResponse{}, err
@@ -125,6 +147,7 @@ func (y *YTDLP) Metadata(ctx context.Context, rawURL string) (model.MetadataResp
 	args := y.baseArgs()
 	args = append(args, "--dump-single-json", "--no-playlist", rawURL)
 	cmd := exec.CommandContext(ctx, y.binary, args...)
+	cmd.Dir = workDir()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
@@ -133,6 +156,10 @@ func (y *YTDLP) Metadata(ctx context.Context, rawURL string) (model.MetadataResp
 	}
 	if err != nil {
 		message := stderr.String()
+		if y.dropCookies(message) {
+			log.Warn().Str("stderr", strings.TrimSpace(message)).Msg("cookies unavailable; retrying metadata extraction without them")
+			return y.Metadata(ctx, rawURL)
+		}
 		log.Warn().Err(err).Str("stderr", message).Msg("yt-dlp metadata failed")
 		return model.MetadataResponse{}, classifyExtractionError(message)
 	}
@@ -178,6 +205,7 @@ func (y *YTDLP) Stream(ctx context.Context, rawURL, formatID string, dst io.Writ
 		rawURL,
 	)
 	cmd := exec.CommandContext(ctx, y.binary, args...)
+	cmd.Dir = workDir()
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -235,6 +263,7 @@ func (y *YTDLP) downloadMerged(ctx context.Context, rawURL, selector string, dst
 	)
 
 	cmd := exec.CommandContext(ctx, y.binary, args...)
+	cmd.Dir = workDir()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -242,7 +271,7 @@ func (y *YTDLP) downloadMerged(ctx context.Context, rawURL, selector string, dst
 			return Error{Status: fiber.StatusGatewayTimeout, Code: "DOWNLOAD_TIMEOUT", Message: "download timed out"}
 		}
 		log.Warn().Err(err).Str("stderr", stderr.String()).Msg("yt-dlp merged download failed")
-		return classifyExtractionError(stderr.String())
+		return classifyDownloadError(stderr.String())
 	}
 
 	files, err := filepath.Glob(filepath.Join(dir, "video.*"))
@@ -291,12 +320,7 @@ func (y *YTDLP) baseArgs() []string {
 	if y.proxy != "" {
 		args = append(args, "--proxy", y.proxy)
 	}
-	if y.cookiesFile != "" {
-		args = append(args, "--cookies", y.cookiesFile)
-	}
-	if y.cookiesBrowser != "" {
-		args = append(args, "--cookies-from-browser", y.cookiesBrowser)
-	}
+	args = append(args, y.cookieArgs()...)
 	if y.jsRuntime != "" {
 		args = append(args, "--js-runtimes", y.jsRuntime)
 	}
@@ -306,7 +330,113 @@ func (y *YTDLP) baseArgs() []string {
 	return args
 }
 
+// cookieArgs returns the configured cookie flags, or nothing once the source
+// has been dropped. An unreadable browser database makes yt-dlp abort the whole
+// run, so cookies are treated as an optional extra rather than a requirement.
+func (y *YTDLP) cookieArgs() []string {
+	y.cookieMu.Lock()
+	dropped := y.cookiesDropped
+	y.cookieMu.Unlock()
+	if dropped {
+		return nil
+	}
+	var args []string
+	if y.cookiesFile != "" {
+		args = append(args, "--cookies", y.cookiesFile)
+	}
+	if y.cookiesBrowser != "" {
+		args = append(args, "--cookies-from-browser", y.cookiesBrowser)
+	}
+	return args
+}
+
+// dropCookies drops the cookie source after yt-dlp failed to read it, so the
+// caller can retry the same request without cookies. It reports whether the
+// failure was cookie-related and answers true at most once per process.
+func (y *YTDLP) dropCookies(message string) bool {
+	if (y.cookiesFile == "" && y.cookiesBrowser == "") || !cookieFailure(message) {
+		return false
+	}
+	y.cookieMu.Lock()
+	defer y.cookieMu.Unlock()
+	if y.cookiesDropped {
+		return false
+	}
+	y.cookiesDropped = true
+	return true
+}
+
+// cookieFailure separates failures caused by the cookie source — most often
+// macOS denying an unentitled bundle access to another app's data — from
+// failures caused by the video itself.
+func cookieFailure(message string) bool {
+	lower := strings.ToLower(message)
+	for _, marker := range []string{
+		"cookie database",
+		"cookies database",
+		"failed to decrypt",
+		"keyring",
+		"keychain",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func classifyExtractionError(message string) Error {
+	return classifyYTDLPError(message, Error{
+		Status:  fiber.StatusBadGateway,
+		Code:    "EXTRACTION_FAILED",
+		Message: "failed to extract metadata",
+	})
+}
+
+// classifyDownloadError keeps the shared platform diagnostics but never
+// mislabels a download failure as a metadata failure. Unrecognised failures
+// surface the actual yt-dlp error line so the UI shows something actionable.
+func classifyDownloadError(message string) Error {
+	fallback := Error{
+		Status:  fiber.StatusBadGateway,
+		Code:    "DOWNLOAD_FAILED",
+		Message: "다운로드에 실패했습니다.",
+	}
+	if detail := ytdlpErrorDetail(message); detail != "" {
+		fallback.Message = "다운로드 실패: " + detail
+	}
+	return classifyYTDLPError(message, fallback)
+}
+
+// ytdlpErrorDetail extracts the most informative line from yt-dlp stderr:
+// the last "ERROR:" line if present, otherwise the last non-empty line.
+func ytdlpErrorDetail(message string) string {
+	var lastError, lastLine string
+	for _, raw := range strings.Split(message, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		lastLine = line
+		if strings.HasPrefix(strings.ToUpper(line), "ERROR:") {
+			lastError = line
+		}
+	}
+	detail := lastError
+	if detail == "" {
+		detail = lastLine
+	}
+	detail = strings.TrimSpace(strings.TrimPrefix(detail, "ERROR:"))
+	detail = strings.TrimSpace(strings.TrimPrefix(detail, "error:"))
+
+	const limit = 300
+	if runes := []rune(detail); len(runes) > limit {
+		detail = string(runes[:limit]) + "…"
+	}
+	return detail
+}
+
+func classifyYTDLPError(message string, fallback Error) Error {
 	lower := strings.ToLower(message)
 	switch {
 	case strings.Contains(lower, "too many requests") || strings.Contains(lower, "http error 429"):
@@ -338,7 +468,7 @@ func classifyExtractionError(message string) Error {
 	case strings.Contains(lower, "unsupported url"):
 		return Error{Status: fiber.StatusBadRequest, Code: "INVALID_URL", Message: "unsupported url"}
 	default:
-		return Error{Status: fiber.StatusBadGateway, Code: "EXTRACTION_FAILED", Message: "failed to extract metadata"}
+		return fallback
 	}
 }
 

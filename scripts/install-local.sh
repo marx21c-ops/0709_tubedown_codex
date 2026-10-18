@@ -19,5 +19,14 @@ GOCACHE="$ROOT/.cache/go-build" GOMODCACHE="$ROOT/.cache/go-mod" \
 chmod 700 "$APP/Contents/MacOS/TubeDown"
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 
+# Copying a linker-signed binary into a bundle leaves the bundle signature
+# inconsistent ("code has no resources but signature indicates they must be
+# present"), and macOS then answers TCC requests for other apps' data with a
+# flat denial instead of a prompt — which is exactly how Chrome's cookie
+# database became unreadable. Re-signing seals Info.plist and the resources
+# into one valid identity.
+codesign --force --sign - "$APP"
+codesign --verify --strict "$APP"
+
 print "설치 완료: $APP"
 open "$APP"

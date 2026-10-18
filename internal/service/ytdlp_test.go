@@ -1,6 +1,47 @@
 package service
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
+
+// macOS denies an unentitled bundle access to Chrome's data, and yt-dlp then
+// aborts the whole run instead of continuing without cookies. The failure has
+// to drop the cookie source so the retry can succeed.
+func TestDropCookiesFallsBackOnce(t *testing.T) {
+	ytdlp := NewYTDLP(Config{CookiesBrowser: "chrome"})
+	if args := ytdlp.baseArgs(); !slices.Contains(args, "--cookies-from-browser") {
+		t.Fatalf("baseArgs() = %v, want the configured cookie source", args)
+	}
+
+	stderr := `ERROR: could not find chrome cookies database in "/Users/kapital/Library/Application Support/Google/Chrome"`
+	if !ytdlp.dropCookies(stderr) {
+		t.Fatal("dropCookies() = false, want the cookie failure to be recognised")
+	}
+	args := ytdlp.baseArgs()
+	if slices.Contains(args, "--cookies-from-browser") || slices.Contains(args, "--cookies") {
+		t.Fatalf("baseArgs() = %v, want no cookie flags after the source was dropped", args)
+	}
+	if ytdlp.dropCookies(stderr) {
+		t.Fatal("dropCookies() = true twice; the retry would fail the same way")
+	}
+}
+
+func TestDropCookiesKeepsUnrelatedFailures(t *testing.T) {
+	ytdlp := NewYTDLP(Config{CookiesBrowser: "chrome"})
+	if ytdlp.dropCookies("ERROR: unable to download video data: HTTP Error 403: Forbidden") {
+		t.Fatal("a video failure must not drop the cookie source")
+	}
+	if args := ytdlp.baseArgs(); !slices.Contains(args, "--cookies-from-browser") {
+		t.Fatalf("baseArgs() = %v, want the cookie source to stay", args)
+	}
+}
+
+func TestDropCookiesWithoutAConfiguredSource(t *testing.T) {
+	if NewYTDLP(Config{}).dropCookies("ERROR: could not find chrome cookies database") {
+		t.Fatal("dropCookies() = true without a configured cookie source")
+	}
+}
 
 func TestDownloadSelector(t *testing.T) {
 	tests := []struct {
