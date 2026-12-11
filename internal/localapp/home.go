@@ -32,18 +32,24 @@ const localHTML = `<!doctype html>
     .controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
     .controls select { min-width:130px; }
     .cancel { background:#475467; }
+    .secondary { background:#475467; }
+    .secondary:hover { background:#344054; }
     .job { display:none; margin-top:18px; padding:16px; border-radius:10px; background:#f8fafb; border:1px solid var(--line); }
+    .job-head { display:flex; justify-content:space-between; gap:12px; align-items:center; }
+    .job-head .muted { flex:none; font-variant-numeric:tabular-nums; }
     .bar { height:10px; margin:12px 0 8px; overflow:hidden; border-radius:999px; background:#e4e7ec; }
     .bar span { display:block; width:0; height:100%; background:var(--accent); transition:width .25s; }
     .recent { display:none; margin-top:18px; }
     .recent h2 { margin:0 0 10px; font-size:16px; }
-    .history { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
-    .history-item { display:grid; grid-template-columns:112px 1fr; gap:12px; padding:12px; background:var(--panel); border:1px solid var(--line); border-radius:10px; min-width:0; }
+    .history { display:grid; grid-template-columns:1fr; gap:10px; }
+    .history-item { display:grid; grid-template-columns:112px minmax(0,1fr); gap:12px; padding:12px; background:var(--panel); border:1px solid var(--line); border-radius:10px; min-width:0; overflow:hidden; }
     .history-item img { width:112px; aspect-ratio:16/9; object-fit:cover; border-radius:7px; background:#e4e7ec; }
-    .history-item strong,.history-item small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .history-item small { margin-top:5px; color:var(--muted); }
-    footer { margin-top:16px; color:var(--muted); font-size:13px; }
-    @media (max-width:640px) { main{padding:26px 0}.panel{padding:15px}form,.meta,.history{grid-template-columns:1fr}button{width:100%}.controls{display:grid}.controls select{width:100%} }
+    .history-copy { min-width:0; align-self:center; }
+    .history-item strong { display:-webkit-box; overflow:hidden; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow-wrap:anywhere; line-height:1.35; }
+    .history-item small { display:block; max-width:100%; margin-top:5px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    footer { display:flex; justify-content:space-between; gap:12px; align-items:center; margin-top:16px; color:var(--muted); font-size:13px; }
+    footer button { min-height:36px; padding:0 12px; font-size:13px; flex:none; }
+    @media (max-width:640px) { main{padding:26px 0}.panel{padding:15px}form,.meta,.history{grid-template-columns:1fr}button{width:100%}.controls{display:grid}.controls select{width:100%}footer{align-items:flex-start;flex-direction:column}footer button{width:auto} }
   </style>
 </head>
 <body>
@@ -72,10 +78,9 @@ const localHTML = `<!doctype html>
       </div>
     </div>
     <div id="job" class="job">
-      <strong id="job-label">다운로드 준비 중</strong>
+      <div class="job-head"><strong id="job-label">다운로드 준비 중</strong><span id="percent" class="muted">0%</span></div>
       <div class="bar"><span id="progress"></span></div>
       <div class="controls">
-        <span id="percent" class="muted">0%</span>
         <button id="cancel" class="cancel" type="button">취소</button>
       </div>
     </div>
@@ -84,7 +89,7 @@ const localHTML = `<!doctype html>
     <h2>최근 다운로드</h2>
     <div id="history" class="history"></div>
   </section>
-  <footer>저장 위치: {{DOWNLOAD_DIR}} · 영상과 오디오는 이 Mac에서만 처리됩니다.</footer>
+  <footer><span>저장 위치: {{DOWNLOAD_DIR}} · 영상과 오디오는 이 Mac에서만 처리됩니다.</span><button id="open-folder" class="secondary" type="button">폴더 열기</button></footer>
 </main>
 <script nonce="{{NONCE}}">
   const token = document.querySelector('meta[name="tubedown-token"]').content;
@@ -103,6 +108,7 @@ const localHTML = `<!doctype html>
   const progress = document.getElementById('progress');
   const percent = document.getElementById('percent');
   const cancelButton = document.getElementById('cancel');
+  const openFolderButton = document.getElementById('open-folder');
   const recent = document.getElementById('recent');
   const historyEl = document.getElementById('history');
   let metadata = null;
@@ -143,9 +149,15 @@ const localHTML = `<!doctype html>
   downloadButton.addEventListener('click', async () => {
     if (!metadata || !quality.value) return;
     downloadButton.disabled = true;
+    cancelButton.disabled = false;
+    jobEl.style.display = 'block';
+    jobLabel.textContent = '다운로드 준비 중';
+    progress.style.width = '0%';
+    percent.textContent = '0%';
+    statusEl.className = 'status';
+    statusEl.textContent = '다운로드 작업을 준비하고 있습니다.';
     try {
       await api('/api/download',{method:'POST',body:JSON.stringify({url:urlInput.value.trim(),title:metadata.title,thumbnail:metadata.thumbnail,format_id:quality.value})});
-      jobEl.style.display = 'block';
       statusEl.textContent = 'YouTube에서 이 Mac으로 직접 다운로드 중입니다.';
       poll();
     } catch (error) {
@@ -159,16 +171,20 @@ const localHTML = `<!doctype html>
     clearTimeout(pollTimer);
     try {
       const job = await api('/api/job');
+      if (!job || job.status === 'idle') return;
+      jobEl.style.display = 'block';
       const value = Math.max(0,Math.min(100,job.progress||0));
       progress.style.width = value + '%';
       percent.textContent = value.toFixed(1) + '%';
-      jobLabel.textContent = job.status === 'queued' ? '준비 중' : job.status === 'downloading' ? '다운로드 및 병합 중' : job.status === 'complete' ? '완료' : job.status === 'cancelled' ? '취소됨' : '실패';
+      const transfer = [job.speed, job.eta ? '약 ' + job.eta + ' 남음' : ''].filter(Boolean).join(' · ');
+      jobLabel.textContent = job.status === 'queued' ? '다운로드 준비 중' : job.status === 'downloading' ? (value >= 100 ? '영상과 오디오 병합 중' : 'YouTube에서 다운로드 중') : job.status === 'complete' ? '다운로드 완료' : job.status === 'cancelled' ? '다운로드 취소됨' : '다운로드 실패';
+      if (job.status === 'downloading' && value < 100 && transfer) jobLabel.textContent += ' · ' + transfer;
       if (job.status === 'complete') {
         statusEl.className = 'status';
         statusEl.textContent = '다운로드가 완료됐습니다. Finder의 TubeDown 폴더를 확인하세요.';
         downloadButton.disabled = false;
         cancelButton.disabled = true;
-        resetLookup();
+        result.style.display = 'none';
         await refreshHistory();
         return;
       }
@@ -191,6 +207,18 @@ const localHTML = `<!doctype html>
     cancelButton.disabled = true;
     try { await api('/api/cancel',{method:'POST',body:'{}'}); poll(); }
     catch (error) { statusEl.className='status error'; statusEl.textContent=error.message; cancelButton.disabled=false; }
+  });
+
+  openFolderButton.addEventListener('click', async () => {
+    openFolderButton.disabled = true;
+    try {
+      await api('/api/open-downloads',{method:'POST',body:'{}'});
+      statusEl.className = 'status';
+      statusEl.textContent = 'Finder에서 TubeDown 폴더를 열었습니다.';
+    } catch (error) {
+      statusEl.className = 'status error';
+      statusEl.textContent = error.message;
+    } finally { openFolderButton.disabled = false; }
   });
 
   function resetLookup() {
@@ -217,6 +245,7 @@ const localHTML = `<!doctype html>
       image.alt = '';
       if (item.thumbnail) image.src = item.thumbnail;
       const copy = document.createElement('div');
+      copy.className = 'history-copy';
       const name = document.createElement('strong');
       name.textContent = item.title || item.filename;
       const detail = document.createElement('small');
@@ -229,6 +258,7 @@ const localHTML = `<!doctype html>
   }
 
   refreshHistory().catch(() => {});
+  poll().catch(() => {});
 </script>
 </body>
 </html>`

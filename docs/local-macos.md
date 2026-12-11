@@ -13,6 +13,7 @@ TubeDown Local downloads directly from YouTube to this Mac and merges video/audi
 - Writes only to `~/Downloads/TubeDown`.
 - Runs at most one download job at a time.
 - Reads Chrome cookies locally through `yt-dlp`; cookies are never returned to the browser UI.
+- Falls back to a cookie-free run when the browser cookie database cannot be read, so a denied cookie source never blocks a download.
 
 ## Install
 

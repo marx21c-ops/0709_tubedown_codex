@@ -5,6 +5,7 @@
   <key>CFBundleDevelopmentRegion</key><string>ko</string>
   <key>CFBundleDisplayName</key><string>TubeDown Local</string>
   <key>CFBundleExecutable</key><string>TubeDown</string>
+  <key>CFBundleIconFile</key><string>TubeDown</string>
   <key>CFBundleIdentifier</key><string>local.tubedown.personal</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>TubeDown Local</string>

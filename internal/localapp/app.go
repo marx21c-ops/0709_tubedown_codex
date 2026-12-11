@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -38,6 +39,8 @@ type Job struct {
 	Quality    string  `json:"quality"`
 	Status     string  `json:"status"`
 	Progress   float64 `json:"progress"`
+	Speed      string  `json:"speed,omitempty"`
+	ETA        string  `json:"eta,omitempty"`
 	OutputDir  string  `json:"output_dir"`
 	Error      string  `json:"error,omitempty"`
 	StartedAt  string  `json:"started_at"`
@@ -86,6 +89,7 @@ func New(ytdlp *service.YTDLP, downloadDir string) (*App, error) {
 	a.server.Post("/api/download", a.requireToken, a.startDownload)
 	a.server.Get("/api/job", a.requireToken, a.getJob)
 	a.server.Get("/api/history", a.requireToken, a.getHistory)
+	a.server.Post("/api/open-downloads", a.requireToken, a.openDownloads)
 	a.server.Post("/api/cancel", a.requireToken, a.cancelDownload)
 	return a, nil
 }
@@ -179,8 +183,12 @@ func (a *App) startDownload(c *fiber.Ctx) error {
 func (a *App) runDownload(ctx context.Context, id, rawURL, formatID string) {
 	a.updateJob(id, func(job *Job) { job.Status = "downloading" })
 	output := filepath.Join(a.downloadDir, "%(title)s [%(id)s].%(ext)s")
-	outputPath, err := a.ytdlp.DownloadLocal(ctx, rawURL, formatID, output, func(progress float64) {
-		a.updateJob(id, func(job *Job) { job.Progress = progress })
+	outputPath, err := a.ytdlp.DownloadLocal(ctx, rawURL, formatID, output, func(progress service.DownloadProgress) {
+		a.updateJob(id, func(job *Job) {
+			job.Progress = progress.Percent
+			job.Speed = progress.Speed
+			job.ETA = progress.ETA
+		})
 	})
 	a.updateJob(id, func(job *Job) {
 		job.FinishedAt = time.Now().Format(time.RFC3339)
@@ -204,6 +212,16 @@ func (a *App) runDownload(ctx context.Context, id, rawURL, formatID string) {
 			a.history = a.history[:2]
 		}
 	})
+}
+
+func (a *App) openDownloads(c *fiber.Ctx) error {
+	if err := os.MkdirAll(a.downloadDir, 0o700); err != nil {
+		return service.Error{Status: fiber.StatusInternalServerError, Code: "OPEN_FAILED", Message: "다운로드 폴더를 준비하지 못했습니다."}
+	}
+	if err := exec.Command("open", a.downloadDir).Start(); err != nil {
+		return service.Error{Status: fiber.StatusInternalServerError, Code: "OPEN_FAILED", Message: "다운로드 폴더를 열지 못했습니다."}
+	}
+	return c.SendStatus(fiber.StatusNoContent)
 }
 
 func (a *App) updateJob(id string, update func(*Job)) {
